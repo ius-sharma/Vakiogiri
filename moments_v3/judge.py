@@ -31,7 +31,7 @@ def get_client():
         return None
     from google import genai
     from google.genai import types
-    return genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=180_000))
+    return genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=int(os.getenv("V3_GEMINI_TIMEOUT_S", "120")) * 1000))
 
 
 def model_names() -> List[str]:
@@ -187,7 +187,14 @@ def _judge_batch(client, url: str, windows: List[Dict], title: str, min_d: int, 
         temperature=0.2,
         media_resolution=types.MediaResolution.MEDIA_RESOLUTION_LOW,
     )
+    import time
+    t0 = time.time()
+    budget = float(os.getenv("V3_GEMINI_BUDGET_S", "200"))
     for name in model_names():
+        if time.time() - t0 > budget:
+            print(f"[MomentsV3] Gemini budget of {int(budget)} s used up, skipping {name}", flush=True)
+            break
+        print(f"[MomentsV3] step 2/3: {name} watching {len(windows)} windows", flush=True)
         try:
             resp = client.models.generate_content(model=name, contents=contents, config=config)
             verdicts = parse_verdicts(getattr(resp, "text", "") or "", windows)

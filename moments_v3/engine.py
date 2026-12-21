@@ -16,7 +16,6 @@ import tempfile
 import time
 from typing import Any, Dict, Optional
 
-import numpy as np
 
 from . import fusion, judge, rank, signals
 
@@ -74,7 +73,9 @@ def discover_moments_v3(
 
         rms_hops = None
         if src.get("audio_path"):
+            t_a = time.time()
             hops = signals.audio_rms_timeline(src["audio_path"])
+            print(f"[MomentsV3] audio loudness read in {time.time() - t_a:.0f}s ({len(hops) * signals.HOP_S / 60:.0f} min)", flush=True)
             rms_hops = signals.place_hops_on_timeline(hops, src.get("audio_offset", 0.0), duration)
         comment_pairs = signals.comment_timestamps(src.get("comments", []), duration)
         t_signals = time.time()
@@ -105,6 +106,7 @@ def discover_moments_v3(
                 fps=float(os.getenv("V3_GEMINI_FPS", "1.0")),
             )
         t_judge = time.time()
+        print(f"[MomentsV3] step 3/3: ranking {len(windows)} windows ({len(verdicts)} checked by Gemini)", flush=True)
 
         # 4. Rank and format
         moments = rank.build_moments(

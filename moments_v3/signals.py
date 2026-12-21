@@ -62,9 +62,22 @@ def fetch_youtube_source(
 ) -> Dict[str, Any]:
     """
     One yt-dlp pass: title, duration, heatmap, top comments and an audio-only file.
-    If the audio download fails, metadata/heatmap/comments are still returned.
+    If the audio download fails or is too slow, metadata/heatmap/comments are still returned.
+
+    The whole audio track is always downloaded (~25 MB per hour) with yt-dlp's chunked
+    native downloader. Time-range downloads go through ffmpeg, which YouTube throttles
+    to roughly real time (a 1 h slice took over 10 min), so start/end are applied later
+    in fusion instead.
     """
+    import time
     import yt_dlp
+
+    timeout_s = float(os.getenv("V3_AUDIO_TIMEOUT_S", "150"))
+    t0 = time.time()
+
+    def _watchdog(d):
+        if time.time() - t0 > timeout_s:
+            raise yt_dlp.utils.DownloadError(f"audio download exceeded {int(timeout_s)} s")
 
     common = {
         "getcomments": max_comments > 0,
@@ -78,10 +91,10 @@ def fetch_youtube_source(
         # YouTube's ~50 kbps opus/aac streams: ~20 MB per hour of video
         "format": "bestaudio[abr<=80]/worstaudio[acodec!=none]/bestaudio",
         "outtmpl": os.path.join(work_dir, "audio.%(ext)s"),
+        "http_chunk_size": 10 * 1024 * 1024,   # chunked requests avoid YouTube's per-connection throttle
+        "progress_hooks": [_watchdog],
     })
-    has_slice = start_sec is not None and end_sec is not None and end_sec > start_sec
-    if has_slice:
-        audio_opts["download_ranges"] = yt_dlp.utils.download_range_func(None, [(start_sec, end_sec)])
+    print(f"[MomentsV3] step 1/3: fetching audio, heatmap and comments for {url}", flush=True)
 
     info: Optional[Dict[str, Any]] = None
     audio_path: Optional[str] = None
@@ -106,6 +119,12 @@ def fetch_youtube_source(
             info = None
 
     info = info or {}
+    size_mb = (os.path.getsize(audio_path) / 1e6) if audio_path and os.path.exists(audio_path) else 0.0
+    print(
+        f"[MomentsV3] step 1/3 done in {time.time() - t0:.0f}s: audio {size_mb:.1f} MB, "
+        f"heatmap {len(info.get('heatmap') or [])} points, comments {len(info.get('comments') or [])}",
+        flush=True,
+    )
     comments = [
         {"text": c.get("text") or "", "likes": int(c.get("like_count") or 0)}
         for c in (info.get("comments") or [])
@@ -116,8 +135,7 @@ def fetch_youtube_source(
         "heatmap": info.get("heatmap") or [],
         "comments": comments,
         "audio_path": audio_path,
-        # when a slice was downloaded, audio second 0 = start_sec of the video
-        "audio_offset": float(start_sec) if (has_slice and audio_path) else 0.0,
+        "audio_offset": 0.0,   # full track: audio second 0 = video second 0
         "was_live": bool(info.get("was_live")),
         "availability": info.get("availability"),
     }
