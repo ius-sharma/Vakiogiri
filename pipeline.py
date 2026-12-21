@@ -664,7 +664,8 @@ def split_and_crop_video(
     progress_callback: Optional[Callable[[str, int, str], None]] = None,
     subtitle_language: str = "hinglish",
     layout_mode: str = "gaming_split",
-    stream_source: Optional[Dict[str, Any]] = None
+    stream_source: Optional[Dict[str, Any]] = None,
+    youtube_url: Optional[str] = None
 ) -> List[Dict[str, Any]]:
     """
     Split and render video clips based on dynamic best moments.
@@ -1052,6 +1053,11 @@ def run_pipeline(
     """
     check_ffmpeg_installed()
     ai_enabled = (mode == "ai_enhanced")
+    # Defaults so every branch (local upload, URL, Option D stream) has these defined
+    stream_source = None  # set only when Option D direct streaming is resolved
+    is_partial_stream = False
+    stream_slice_start = 0.0
+    stream_slice_end = None
 
     # For gaming / long-form stream highlights or supercuts:
     is_supercut = (content_type == "stream") or (stream_output_mode in ["single_reel", "both"])
@@ -1295,7 +1301,8 @@ def run_pipeline(
             progress_callback=progress_callback,
             subtitle_language=subtitle_language,
             layout_mode=layout_mode,
-            stream_source=stream_source
+            stream_source=stream_source,
+            youtube_url=youtube_url
         )
         
         for c in clips:
