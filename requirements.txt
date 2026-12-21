@@ -1,7 +1,7 @@
 fastapi>=0.100.0
 uvicorn[standard]>=0.22.0
 pydantic>=2.0.0
-yt-dlp>=2024.0.0
+yt-dlp[default]>=2026.12.12
 requests>=2.31.0
 python-dotenv>=1.0.0
 pyjwt>=2.8.0
