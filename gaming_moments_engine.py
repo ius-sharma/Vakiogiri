@@ -183,21 +183,19 @@ def detect_audio_tension_climax(
 
     try:
         import soundfile as sf
-        y, sr = sf.read(audio_path)
-        if len(y.shape) > 1:
-            y = np.mean(y, axis=1)
-        y = y.astype(np.float32)
-
-        total_dur = len(y) / float(sr)
+        sr = sf.info(audio_path).samplerate
         hop_sec = 0.5
         hop_len = int(sr * hop_sec)
-        num_hops = len(y) // hop_len
 
+        # Stream the WAV in 0.5s blocks instead of loading the whole file into RAM
+        # (a 4h stream at 16kHz would otherwise need ~1-2 GB and can OOM the server).
         rms_timeline = []
-        for i in range(num_hops):
-            chunk = y[i * hop_len : (i + 1) * hop_len]
-            rms = float(np.sqrt(np.mean(chunk ** 2) + 1e-12))
-            rms_timeline.append(rms)
+        for chunk in sf.blocks(audio_path, blocksize=hop_len, dtype="float32", always_2d=True):
+            if chunk.shape[0] < hop_len:
+                break
+            mono = chunk.mean(axis=1)
+            rms_timeline.append(float(np.sqrt(np.mean(mono ** 2) + 1e-12)))
+        num_hops = len(rms_timeline)
 
         if not rms_timeline:
             return []
@@ -338,10 +336,13 @@ def discover_gaming_viral_moments(
     known_title: Optional[str] = None,
     known_duration: Optional[float] = None,
     start_sec: Optional[float] = None,
-    end_sec: Optional[float] = None
+    end_sec: Optional[float] = None,
+    youtube_url: Optional[str] = None
 ) -> Dict[str, Any]:
     """
-    Vakiogiri Gaming Multimodal Discovery Engine 2.0:
+    Vakiogiri Gaming Multimodal Discovery Engine 2.0.
+    video_source: local file (preferred, enables audio + visual analysis) or a YouTube URL.
+    youtube_url: original YouTube URL, used for the heatmap when video_source is a local file.
     Fuses:
     - YouTube Heatmaps & Chat Replay spikes (Signal 4)
     - Audio Tension-to-Climax pattern (Signal 3)
@@ -383,9 +384,10 @@ def discover_gaming_viral_moments(
     # 1. Extract YouTube Heatmap Peaks (Signal 4)
     heatmap_moments = []
     is_yt = video_source.startswith("http://") or video_source.startswith("https://")
-    if is_yt:
+    heatmap_source = youtube_url if (youtube_url and youtube_url.startswith("http")) else (video_source if is_yt else None)
+    if heatmap_source:
         try:
-            hm_data = extract_heatmap(video_source)
+            hm_data = extract_heatmap(heatmap_source)
             if isinstance(hm_data, dict):
                 heatmap_moments = hm_data.get("markers", [])
             elif isinstance(hm_data, list):
@@ -425,8 +427,11 @@ def discover_gaming_viral_moments(
     # 3. Extract Gameplay & Facecam Visual Peaks (Signals 1 & 2)
     visual_peaks = []
     if is_local and os.path.exists(video_source):
+        # Cap at ~1800 sampled frames so long streams don't take forever to scan
+        visual_interval = max(1.0, (window_end - window_start) / 1800.0)
         visual_peaks = analyze_video_gameplay_and_facecam(
-            video_source, window_start=window_start, window_end=window_end
+            video_source, window_start=window_start, window_end=window_end,
+            sample_interval_sec=visual_interval
         )
 
     # 4. Synthesize Candidate Climax Points (Multimodal Fusion)
@@ -482,6 +487,12 @@ def discover_gaming_viral_moments(
         key=lambda x: (len(set(x["sources"])) * 1.5 + x["intensity"]),
         reverse=True
     )
+
+    # How many anchors came from real signals (heatmap / audio / visual).
+    # 0 means everything below is guesswork; callers can fall back to a better detector.
+    signal_anchor_count = len(merged_climaxes)
+    signal_sources = sorted({s for mc in merged_climaxes for s in mc["sources"]})
+    print(f"[GamingEngine] Real signal anchors: {signal_anchor_count} (sources: {signal_sources or 'none'})")
 
     # If no climax anchors were found from heatmaps or local audio, distribute anchors across the entire video timeline
     if not merged_climaxes:
@@ -650,7 +661,9 @@ Return a JSON array of objects with this schema:
                         "duration": duration,
                         "duration_formatted": format_seconds_to_timestamp(duration),
                         "moments": validated_moments[:max_moments],
-                        "engine": "vakiogiri_gaming_multimodal_v2"
+                        "engine": "vakiogiri_gaming_multimodal_v2",
+                        "signal_anchor_count": signal_anchor_count,
+                        "signal_sources": signal_sources
                     }
         except Exception as gemini_err:
             print(f"[GamingEngine] Gemini synthesis error: {gemini_err}")
@@ -700,5 +713,7 @@ Return a JSON array of objects with this schema:
         "duration": duration,
         "duration_formatted": format_seconds_to_timestamp(duration),
         "moments": fallback_moments,
-        "engine": "vakiogiri_gaming_multimodal_heuristic"
+        "engine": "vakiogiri_gaming_multimodal_heuristic",
+        "signal_anchor_count": signal_anchor_count,
+        "signal_sources": signal_sources
     }

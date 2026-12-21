@@ -2239,7 +2239,11 @@ def detect_best_moments(
     if ai_enabled:
         try:
             from gaming_moments_engine import discover_gaming_viral_moments
-            source_for_gaming = youtube_url if youtube_url else video_path
+            # Prefer the already-downloaded local file so the engine can actually
+            # listen (audio tension) and watch (gameplay/facecam motion).
+            # The YouTube URL is passed separately, only for the heatmap.
+            has_local_file = bool(video_path) and os.path.isfile(video_path)
+            source_for_gaming = video_path if has_local_file else youtube_url
             if source_for_gaming:
                 if progress_callback:
                     progress_callback("discovering_gaming_peaks", 45, "Multimodal Gaming Engine analyzing clutches, reactions & heatmaps...")
@@ -2247,9 +2251,16 @@ def detect_best_moments(
                     video_source=source_for_gaming,
                     target_duration=target_duration,
                     max_moments=top_k,
-                    known_duration=duration
+                    known_duration=duration,
+                    youtube_url=youtube_url
                 )
                 g_moments = gaming_res.get("moments", [])
+                anchor_count = int(gaming_res.get("signal_anchor_count", 0) or 0)
+                if anchor_count == 0:
+                    # No real signal (no heatmap, no audio/visual peaks): the engine only
+                    # produced evenly spaced guesses. Use the transcript pipeline instead.
+                    print("[Smart Moment Detector 2.0] Gaming engine found no real signal anchors. Falling back to transcript + audio pipeline.")
+                    g_moments = []
                 if g_moments and len(g_moments) >= 1:
                     print(f"[Smart Moment Detector 2.0] Successfully generated {len(g_moments)} multimodal gaming moments!")
                     formatted = []

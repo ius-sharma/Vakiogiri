@@ -79,12 +79,19 @@ def detect_stream_highlights_gemini(
     # 1. Fetch YouTube 'Most Replayed' Heatmap
     heatmap_moments = []
     try:
-        raw_heatmap = extract_heatmap(youtube_url)
-        if raw_heatmap and len(raw_heatmap) > 0:
+        raw_heatmap = extract_heatmap(youtube_url) if str(youtube_url).startswith("http") else {}
+        # extract_heatmap() returns a dict {"has_heatmap", "markers": [{start_seconds, end_seconds, intensity}]}
+        if isinstance(raw_heatmap, dict):
+            heat_markers = raw_heatmap.get("markers", []) or []
+        else:
+            heat_markers = raw_heatmap or []
+        if heat_markers:
             # Sort by intensity descending and select top peaks
-            sorted_heat = sorted(raw_heatmap, key=lambda x: x.get("intensity", 0.0), reverse=True)
+            sorted_heat = sorted(heat_markers, key=lambda x: x.get("intensity", 0.0), reverse=True)
             for h in sorted_heat[:15]:
-                t = h.get("start", 0.0)
+                h_start = float(h.get("start_seconds", h.get("start", 0.0)))
+                h_end = float(h.get("end_seconds", h_start))
+                t = (h_start + h_end) / 2.0
                 if t >= start_offset and (end_offset is None or t <= end_offset):
                     heatmap_moments.append({
                         "timestamp": round(t, 1),
