@@ -114,6 +114,7 @@ class DiscoverMomentsRequest(BaseModel):
     max_moments: Optional[int] = 8
     start_sec: Optional[float] = None
     end_sec: Optional[float] = None
+    engine: Optional[str] = None  # "v2" | "v3"; default comes from the MOMENT_ENGINE env var
 
 
 class ProcessRequest(BaseModel):
@@ -1329,6 +1330,25 @@ def discover_moments_endpoint(
 
     target_dur = req.target_duration or 45
     max_m = req.max_moments or 8
+
+    # Moment Engine v3 (real audio/heatmap/comment signals + Gemini watching the clips).
+    # Switched on with MOMENT_ENGINE=v3 in .env, or per request; any v3 failure falls back to v2.
+    engine_choice = (req.engine or os.getenv("MOMENT_ENGINE", "v2")).strip().lower()
+    if engine_choice == "v3":
+        try:
+            from moments_v3 import discover_moments_v3
+            return discover_moments_v3(
+                video_source=source,
+                target_duration=target_dur,
+                max_moments=max_m,
+                known_title=req.video_title,
+                known_duration=req.duration,
+                start_sec=req.start_sec,
+                end_sec=req.end_sec,
+            )
+        except Exception as v3_err:
+            print(f"[MomentsV3] Falling back to v2: {v3_err}", flush=True)
+
     try:
         from gemini_moments_discoverer import discover_viral_moments_gemini
         result = discover_viral_moments_gemini(
