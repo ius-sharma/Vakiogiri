@@ -46,8 +46,15 @@ def format_ass_time(seconds: float) -> str:
 
 class VakiogiriLayoutEngine:
     def __init__(self):
-        cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-        self.face_cascade = cv2.CascadeClassifier(cascade_path)
+        # OpenCV 5 dropped the cascade classifier and its model file: work without a face model then
+        self.face_cascade = None
+        try:
+            cascade_path = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
+            if os.path.exists(cascade_path):
+                cascade = cv2.CascadeClassifier(cascade_path)
+                self.face_cascade = None if cascade.empty() else cascade
+        except AttributeError:
+            pass
 
     def detect_facecam_gemini_vision(
         self,
@@ -268,7 +275,7 @@ class VakiogiriLayoutEngine:
                 return vision_box
 
         # Tier 2: Fallback Haar Cascade with Corner-Locking Heuristic
-        if self.face_cascade.empty():      # OpenCV 5 ships without the face model
+        if self.face_cascade is None:
             cap.release()
             return None
         step = max(0.5, duration / (sample_count + 1))
