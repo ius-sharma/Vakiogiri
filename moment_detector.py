@@ -2234,6 +2234,32 @@ def detect_best_moments(
         }]
 
     # --------------------------------------------------------------------------
+    # MOMENT ENGINE V3 (AI mode with MOMENT_ENGINE=v3): same engine as the moments list
+    # --------------------------------------------------------------------------
+    if ai_enabled and os.getenv("MOMENT_ENGINE", "v2").strip().lower() == "v3":
+        try:
+            from moments_v3 import discover_moments_v3
+            if progress_callback:
+                progress_callback("discovering_moments", 45, "Reading the dialogue and reactions to find the best moments...")
+            is_url = bool(youtube_url) and youtube_url.startswith("http")
+            v3_res = discover_moments_v3(
+                video_source=youtube_url if is_url else video_path,
+                target_duration=target_duration,
+                max_moments=top_k,
+                known_duration=duration,
+                local_path=video_path if is_url else None,
+                exact_count=True,
+            )
+            v3_moments = [m for m in v3_res.get("moments", []) if m["end"] <= duration + 1.0]
+            if v3_moments:
+                return [{
+                    "start": m["start"], "end": m["end"], "duration": m["duration"], "title": m["title"],
+                    "score": m["score"], "virality_reason": m["reason"], "hook_quote": m["hook_quote"],
+                } for m in v3_moments[:top_k]]
+        except Exception as v3_err:
+            print(f"[MomentsV3] direct generate falling back to the old detectors: {v3_err}", flush=True)
+
+    # --------------------------------------------------------------------------
     # STAGE 0: GAMING MULTIMODAL VIRAL ENGINE (If AI Enabled)
     # --------------------------------------------------------------------------
     if ai_enabled:

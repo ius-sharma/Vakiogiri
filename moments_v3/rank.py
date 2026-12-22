@@ -82,7 +82,7 @@ def build_moments(
     comment_times: Optional[List[float]] = None,
 ) -> List[Dict[str, Any]]:
     min_d, max_d = duration_bounds(target)
-    gemini_ran = bool(verdicts)
+    judged = bool(verdicts)
     cands = []
     for w in windows:
         v = verdicts.get(w["idx"])
@@ -101,17 +101,19 @@ def build_moments(
         hits = sum(1 for t in (comment_times or []) if s - 5 <= t <= e + 5)
         why = signal_why(w.get("signals", {}), hits)
         if v:
-            why.append(f"Gemini: {v['type']}")
+            why.append(("Gemini watched: " if v.get("by") == "gemini" else "dialogue: ") + v["type"])
         cands.append({"w": w, "v": v, "start": s, "end": e, "final": final, "why": why})
 
     cands.sort(key=lambda c: c["final"], reverse=True)
     picked: List[Dict] = []
     for c in cands:
+        if c["v"] and c["v"].get("duplicate"):
+            continue
         if any(_overlap(c, p) > 0.3 for p in picked):
             continue
         picked.append(c)
 
-    if gemini_ran:
+    if judged:
         good = [c for c in picked if c["v"] and c["v"]["is_highlight"]]
         rest = [c for c in picked if c not in good]
         picked = good + rest[: max(0, 3 - len(good))]   # never fewer than 3 if we have them
@@ -125,11 +127,11 @@ def build_moments(
         signal_pct = int(round(100 * min(1.0, float(w.get("signal_score", 0.0)) * 1.5)))
         if v:
             title = v["title"] or f"Highlight at {fmt(c['start'])}"
-            reason = v["reason"] or "Gemini confirmed this window."
+            reason = v["reason"] or "Picked as a highlight."
             topic = v["type"]
         else:
             title = f"Highlight at {fmt(c['start'])}"
-            reason = ("Strong " + ", ".join(c["why"]) if c["why"] else "Signal peak") + " (not verified by Gemini)."
+            reason = ("Strong " + ", ".join(c["why"]) if c["why"] else "Signal peak") + " (picked by sound only, not checked)."
             topic = "unverified"
         moments.append({
             "id": f"moment_{n}",
@@ -148,7 +150,9 @@ def build_moments(
             "hook_quote": (v or {}).get("hook_quote", ""),
             "topic": topic,
             "heatmap_score": signal_pct,
-            "verified": bool(v),
+            "verified": bool(v) and v.get("by") == "gemini",
+            # what looked at this moment: the clip itself, its dialogue, or only the sound level
+            "checked_by": ("video" if v.get("by") == "gemini" else "dialogue") if v else "sound",
             "why": c["why"],
             "events": (v or {}).get("events", []),
         })

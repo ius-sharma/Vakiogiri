@@ -59,9 +59,11 @@ def fetch_youtube_source(
     start_sec: Optional[float] = None,
     end_sec: Optional[float] = None,
     max_comments: int = 100,
+    local_audio: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    One yt-dlp pass: title, duration, heatmap, top comments and an audio-only file.
+    One yt-dlp pass: title, duration, heatmap, top comments, captions and an audio-only
+    file (skipped when local_audio, an already downloaded copy of the video, is given).
     If the audio download fails or is too slow, metadata/heatmap/comments are still returned.
 
     The whole audio track is always downloaded (~25 MB per hour) with yt-dlp's chunked
@@ -71,6 +73,7 @@ def fetch_youtube_source(
     """
     import time
     import yt_dlp
+    from .transcript import fetch_captions
 
     timeout_s = float(os.getenv("V3_AUDIO_TIMEOUT_S", "150"))
     t0 = time.time()
@@ -94,16 +97,20 @@ def fetch_youtube_source(
         "http_chunk_size": 10 * 1024 * 1024,   # chunked requests avoid YouTube's per-connection throttle
         "progress_hooks": [_watchdog],
     })
-    print(f"[MomentsV3] step 1/3: fetching audio, heatmap and comments for {url}", flush=True)
+    print(f"[MomentsV3] step 1/4: fetching audio, captions, heatmap and comments for {url}", flush=True)
 
     info: Optional[Dict[str, Any]] = None
     audio_path: Optional[str] = None
+    captions: Dict[str, Any] = {"lines": [], "lang": None}
     try:
         with yt_dlp.YoutubeDL(_ydl_opts(audio_opts)) as ydl:
-            info = ydl.extract_info(url, download=True)
+            info = ydl.extract_info(url, download=not local_audio)
+            captions = fetch_captions(ydl, info or {})
         for d in (info or {}).get("requested_downloads") or []:
             if d.get("filepath") and os.path.exists(d["filepath"]):
                 audio_path = d["filepath"]
+        if local_audio:
+            audio_path = local_audio
         if not audio_path:
             hits = sorted(glob.glob(os.path.join(work_dir, "audio.*")))
             audio_path = hits[0] if hits else None
@@ -114,6 +121,8 @@ def fetch_youtube_source(
             meta_opts["skip_download"] = True
             with yt_dlp.YoutubeDL(_ydl_opts(meta_opts)) as ydl:
                 info = ydl.extract_info(url, download=False)
+                captions = fetch_captions(ydl, info or {})
+            audio_path = local_audio
         except Exception as e2:
             print(f"[MomentsV3] metadata fetch failed too: {e2}", flush=True)
             info = None
@@ -121,7 +130,7 @@ def fetch_youtube_source(
     info = info or {}
     size_mb = (os.path.getsize(audio_path) / 1e6) if audio_path and os.path.exists(audio_path) else 0.0
     print(
-        f"[MomentsV3] step 1/3 done in {time.time() - t0:.0f}s: audio {size_mb:.1f} MB, "
+        f"[MomentsV3] step 1/4 done in {time.time() - t0:.0f}s: audio {size_mb:.1f} MB, "
         f"heatmap {len(info.get('heatmap') or [])} points, comments {len(info.get('comments') or [])}",
         flush=True,
     )
@@ -134,6 +143,7 @@ def fetch_youtube_source(
         "duration": float(info.get("duration") or 0.0),
         "heatmap": info.get("heatmap") or [],
         "comments": comments,
+        "lines": captions["lines"],
         "audio_path": audio_path,
         "audio_offset": 0.0,   # full track: audio second 0 = video second 0
         "was_live": bool(info.get("was_live")),

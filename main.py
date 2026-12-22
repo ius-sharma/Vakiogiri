@@ -1,5 +1,6 @@
 # uvicorn main:app --reload --port 8000
 
+import json
 import os
 import sys
 import uuid
@@ -1331,27 +1332,9 @@ def discover_moments_endpoint(
     target_dur = req.target_duration or 45
     max_m = req.max_moments or 8
 
-    # Moment Engine v3 (real audio/heatmap/comment signals + Gemini watching the clips).
-    # Switched on with MOMENT_ENGINE=v3 in .env, or per request; any v3 failure falls back to v2.
-    engine_choice = (req.engine or os.getenv("MOMENT_ENGINE", "v2")).strip().lower()
-    if engine_choice == "v3":
-        try:
-            from moments_v3 import discover_moments_v3
-            return discover_moments_v3(
-                video_source=source,
-                target_duration=target_dur,
-                max_moments=max_m,
-                known_title=req.video_title,
-                known_duration=req.duration,
-                start_sec=req.start_sec,
-                end_sec=req.end_sec,
-            )
-        except Exception as v3_err:
-            print(f"[MomentsV3] Falling back to v2: {v3_err}", flush=True)
-
-    try:
+    def run_v2() -> Dict[str, Any]:
         from gemini_moments_discoverer import discover_viral_moments_gemini
-        result = discover_viral_moments_gemini(
+        return discover_viral_moments_gemini(
             video_source=source,
             target_duration=target_dur,
             max_moments=max_m,
@@ -1360,6 +1343,33 @@ def discover_moments_endpoint(
             start_sec=req.start_sec,
             end_sec=req.end_sec
         )
-        return result
+
+    # Moment Engine v3 (dialogue + audio/heatmap/comment signals, Gemini watch pass when available).
+    # Switched on with MOMENT_ENGINE=v3 in .env, or per request; any v3 failure falls back to v2.
+    engine_choice = (req.engine or os.getenv("MOMENT_ENGINE", "v2")).strip().lower()
+    if engine_choice == "v3":
+        def run_v3() -> Dict[str, Any]:
+            try:
+                from moments_v3 import discover_moments_v3
+                return discover_moments_v3(
+                    video_source=source,
+                    target_duration=target_dur,
+                    max_moments=max_m,
+                    known_title=req.video_title,
+                    known_duration=req.duration,
+                    start_sec=req.start_sec,
+                    end_sec=req.end_sec,
+                )
+            except Exception as v3_err:
+                print(f"[MomentsV3] Falling back to v2: {v3_err}", flush=True)
+                return run_v2()
+
+        # v3 can take a few minutes; the stream keeps proxies from cutting the request
+        from moments_v3.keepalive import json_with_keepalive
+        key = json.dumps([source, target_dur, max_m, req.start_sec, req.end_sec])
+        return StreamingResponse(json_with_keepalive(key, run_v3), media_type="application/json")
+
+    try:
+        return run_v2()
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Moment discovery failed: {str(e)}")

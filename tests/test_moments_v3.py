@@ -72,7 +72,7 @@ def test_build_moments_prefers_verified_and_keeps_duration():
     wins = [{"idx": i, "start": 100.0 + 200 * i, "end": 190.0 + 200 * i, "peak": 155.0 + 200 * i,
              "signal_score": 0.5, "signals": {"audio": 0.8}} for i in range(4)]
     verdicts = {
-        0: {"is_highlight": True, "score": 95, "type": "clutch", "start": 120, "end": 125, "title": "A",
+        0: {"is_highlight": True, "score": 95, "type": "clutch", "start": 120, "end": 125, "title": "A", "by": "gemini",
             "hook_quote": "q", "reason": "r", "events": []},
         1: {"is_highlight": False, "score": 30, "type": "other", "start": 300, "end": 340, "title": "B",
             "hook_quote": "", "reason": "", "events": []},

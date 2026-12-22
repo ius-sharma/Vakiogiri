@@ -10,10 +10,12 @@ and end, a title, the words actually heard at the start, and the events inside.
 import json
 import os
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 
 MAX_WINDOWS_PER_CALL = 10
+_blocked_until = 0.0     # set when Google refuses the whole project, so we stop asking for a while
 DEFAULT_MODELS = "gemini-3.8-flash,gemini-3.5-flash,gemini-flash-latest"
 EVENT_KINDS = ["kill", "death", "win", "fail", "scream", "laugh", "joke", "reveal", "rage", "reaction", "other"]
 MOMENT_TYPES = ["clutch", "fail", "funny", "rage", "reaction", "skill", "story", "reveal", "other"]
@@ -187,14 +189,16 @@ def _judge_batch(client, url: str, windows: List[Dict], title: str, min_d: int, 
         temperature=0.2,
         media_resolution=types.MediaResolution.MEDIA_RESOLUTION_LOW,
     )
-    import time
+    global _blocked_until
     t0 = time.time()
     budget = float(os.getenv("V3_GEMINI_BUDGET_S", "200"))
     for name in model_names():
+        if time.time() < _blocked_until:
+            break
         if time.time() - t0 > budget:
             print(f"[MomentsV3] Gemini budget of {int(budget)} s used up, skipping {name}", flush=True)
             break
-        print(f"[MomentsV3] step 2/3: {name} watching {len(windows)} windows", flush=True)
+        print(f"[MomentsV3] step 3/4: {name} watching {len(windows)} windows", flush=True)
         try:
             resp = client.models.generate_content(model=name, contents=contents, config=config)
             verdicts = parse_verdicts(getattr(resp, "text", "") or "", windows)
@@ -202,9 +206,16 @@ def _judge_batch(client, url: str, windows: List[Dict], title: str, min_d: int, 
                 print(f"[MomentsV3] {name} judged {len(verdicts)}/{len(windows)} windows", flush=True)
                 for v in verdicts.values():
                     v["model"] = name
+                    v["by"] = "gemini"
                 return verdicts
             print(f"[MomentsV3] {name} returned no usable JSON", flush=True)
         except Exception as e:
+            if "PERMISSION_DENIED" in str(e):      # project-wide: other models would fail the same way
+                if time.time() >= _blocked_until:
+                    print("[MomentsV3] Gemini refused this project (billing / free tier). Clips will not be "
+                          f"watched; using dialogue and audio only. {str(e)[:220]}", flush=True)
+                _blocked_until = time.time() + 1800
+                break
             print(f"[MomentsV3] {name} failed: {str(e)[:300]}", flush=True)
     return {}
 
@@ -213,7 +224,7 @@ def judge_windows(url: str, windows: List[Dict], title: str, min_d: int, max_d: 
                   fps: float = 1.0) -> Dict[int, Dict]:
     """All windows, in batches of 10 run side by side. {} when Gemini is unavailable."""
     client = get_client()
-    if client is None or not windows:
+    if client is None or not windows or time.time() < _blocked_until:
         return {}
     batches = [windows[i:i + MAX_WINDOWS_PER_CALL] for i in range(0, len(windows), MAX_WINDOWS_PER_CALL)]
     verdicts: Dict[int, Dict] = {}

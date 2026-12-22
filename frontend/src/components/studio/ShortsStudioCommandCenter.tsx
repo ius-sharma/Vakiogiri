@@ -60,6 +60,7 @@ export interface ViralMomentCandidate {
   virality_score: number;
   virality_reason?: string;
   hook_quote?: string;
+  checked_by?: "video" | "dialogue" | "sound";
 }
 
 export interface GenerationConfig {
@@ -1707,8 +1708,19 @@ export const ShortsStudioCommandCenter: React.FC<ShortsStudioCommandCenterProps>
                         {moment.start_formatted} ➔ {moment.end_formatted}
                       </span>
                       {moment.virality_reason && (
-                        <span className="text-[9px] text-emerald-400 font-bold truncate max-w-[90px]">
-                          #Viral
+                        <span
+                          title={moment.virality_reason}
+                          className={`text-[9px] font-bold truncate max-w-[110px] ${
+                            moment.checked_by === "sound" ? "text-amber-400" : "text-emerald-400"
+                          }`}
+                        >
+                          {moment.checked_by === "video"
+                            ? "Video checked"
+                            : moment.checked_by === "dialogue"
+                              ? "Dialogue checked"
+                              : moment.checked_by === "sound"
+                                ? "Sound only"
+                                : "#Viral"}
                         </span>
                       )}
                     </div>

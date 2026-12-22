@@ -14,7 +14,8 @@ Vakiogiri turns long YouTube videos and gaming streams into 9:16 Shorts (FastAPI
 - Moment detection:
   - `moment_detector.py` `detect_best_moments()`. AI mode first tries `gaming_moments_engine.py` on the downloaded file; if it finds no real signal anchors it falls through to the transcript pipeline (Whisper/Groq transcript, `transcript_arc_finder.py` sentence-ID arcs, `moment_critic.py`, audio surges, comments, heatmap, visual, prosody).
   - Stream / supercut mode: `stream_detector.py` (audio peaks) + `gemini_stream_detector.py`.
-  - `/moments/discover`: with `MOMENT_ENGINE=v3` (env) or `"engine":"v3"` (request) it runs `moments_v3/` (audio-only download + heatmap + comments -> candidate windows -> Gemini watches those clips via the YouTube URL -> rank). Any v3 error falls back to v2 = `gemini_moments_discoverer.py` -> gaming engine with the URL only.
+  - `/moments/discover`: with `MOMENT_ENGINE=v3` (env) or `"engine":"v3"` (request) it runs `moments_v3/` (audio, captions, heatmap, comments -> Groq LLMs find moments in the dialogue, loud peaks fill gaps -> Gemini watches the clips only if the key's project allows it -> final round compares the best -> top 6). Any v3 error falls back to v2 = `gemini_moments_discoverer.py` -> gaming engine with the URL only.
+  - Direct generate in AI mode also uses v3 when `MOMENT_ENGINE=v3`. Each moment has `checked_by`: `video`, `dialogue` or `sound`.
   - Score engines on creator-marked moments: `venv/bin/python -m moments_v3.evaluate testset.json --engines v2,v3`.
   - Heatmap: `youtube_heatmap.py`.
 - Rendering and layouts: `vakiogiri_layout.py` (presets `gaming_split`, `face_top_game_bottom`). Storage: `storage.py` (Supabase).
