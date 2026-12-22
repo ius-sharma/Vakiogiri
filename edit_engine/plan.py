@@ -16,6 +16,8 @@ from typing import Any, Dict, List, Optional
 import cv2
 import numpy as np
 
+from . import sfx
+
 HOP = 0.25                # seconds per value of the loudness / motion curves
 MAX_ZOOMS = 4
 MIN_GAP_S = 5.0
@@ -113,9 +115,11 @@ SYSTEM = (
     "- t = the second the beat HITS (when the key word is said or the thing happens), not where the sentence starts.\n"
     '- target = "face" when the streamer\'s reaction or line is the point, "game" when something on screen is.\n'
     f"- beat = one of {', '.join(BEATS)}.\n"
+    "- sfx = the sound on that zoom: boom (a shock, a fail, a heavy line), pop (a light joke), ding (a win or a "
+    "smart idea), whoosh (a twist or sudden change), none (let the moment breathe). Vary them; none is fine.\n"
     "memes: 0 to 2 places where a short reaction meme would make it funnier, right AFTER the line that sets it up. "
     "emotion = one or two words (shocked, sad, confused, laughing, evil plan). Give none if the clip is serious.\n"
-    'Answer with JSON only: {"zooms":[{"t":n,"target":"face|game","beat":"..","why":"max 8 words"}],'
+    'Answer with JSON only: {"zooms":[{"t":n,"target":"face|game","beat":"..","sfx":"..","why":"max 8 words"}],'
     '"memes":[{"t":n,"emotion":"..","idea":"max 8 words"}]}'
 )
 
@@ -179,7 +183,7 @@ def choose_zooms(wanted: List[Dict], loud: List[Dict], moves: List[Dict], motion
             "t": round(max(0.0, t - 0.08), 2), "end": round(min(duration, t + hold), 2),
             "target": target, "beat": z.get("beat") if z.get("beat") in BEATS else "reaction",
             "amount": 0.24 if target == "face" else 0.2, "fx": round(fx, 3), "fy": round(fy, 3),
-            "why": str(z.get("why") or "")[:80],
+            "sfx": z.get("sfx"), "why": str(z.get("why") or "")[:80],
         })
         if len(out) >= limit:
             break
@@ -207,6 +211,7 @@ def make_plan(video_path: str, start: float, duration: float, segments: List[Dic
         wanted = [{"t": o["t"], "target": "face", "beat": "shout"} for o in loud[:2]]
         wanted += [{"t": o["t"], "target": "game", "beat": "tension"} for o in moves[:1]]
     zooms = choose_zooms(wanted, loud, moves, motion, duration, has_cam)
+    sfx.assign(zooms, by)
     plan = {"by": by, "zooms": zooms, "memes": memes}
     print(f"[EditEngine] plan ({by}): {json.dumps(plan, ensure_ascii=False)[:600]}", flush=True)
     return plan

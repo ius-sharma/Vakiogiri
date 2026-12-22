@@ -959,6 +959,17 @@ def split_and_crop_video(
                     clip_path
                 ]
             
+            # Sound effects on the planned zooms, mixed under the clip's own sound
+            sfx_track = None
+            if edit_plan and edit_plan["zooms"] and loudness_af:      # loudness_af: the clip has sound
+                try:
+                    from edit_engine import sfx
+                    if sfx.enabled():
+                        sfx_track = sfx.write_track(edit_plan["zooms"], clip_dur, os.path.join(output_dir, f"temp_sfx_{i + 1}.wav"))
+                except Exception as sfx_err:
+                    print(f"[EditEngine] no SFX for clip {i + 1}: {sfx_err}", flush=True)
+            render_cmd = sfx.add_to_command(ffmpeg_cmd, sfx_track) if sfx_track else ffmpeg_cmd
+
             # Real-time sub-progress streaming via ffmpeg -progress pipe:1
             # Updates progress bar every ~1s smoothly (e.g. 21% -> 22% -> 23% -> 27%)
             clip_base_pct = base_prog + int(((i) / max(1, num_clips)) * max_span)
@@ -967,7 +978,7 @@ def split_and_crop_video(
 
             try:
                 proc = subprocess.Popen(
-                    ffmpeg_cmd,
+                    render_cmd,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     text=True,
@@ -1014,6 +1025,9 @@ def split_and_crop_video(
                 # Direct fallback if pipe streaming had an issue
                 if not os.path.exists(clip_path) or os.path.getsize(clip_path) < 10000:
                     subprocess.run(ffmpeg_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=True)
+            finally:
+                if sfx_track and os.path.exists(sfx_track):
+                    os.remove(sfx_track)
             
             # Extract instant visual preview thumbnail poster from rendered video
             thumb_name = f"thumb_{i + 1}.jpg"
