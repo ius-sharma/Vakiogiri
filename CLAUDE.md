@@ -18,6 +18,7 @@ Vakiogiri turns long YouTube videos and gaming streams into 9:16 Shorts (FastAPI
   - Direct generate in AI mode also uses v3 when `MOMENT_ENGINE=v3`. Each moment has `checked_by`: `video`, `dialogue` or `sound`.
   - Score engines on creator-marked moments: `venv/bin/python -m moments_v3.evaluate testset.json --engines v2,v3`.
   - Heatmap: `youtube_heatmap.py`.
+- Edits: `edit_engine/` (light style, max 4 effects). `plan.py`: Groq reads the clip's script for beats and meme slots, sound/motion jumps give the exact second. `render.py`: zooms + loudness. `facecam.py`: webcam overlay found by its fixed border, no AI. Turn off with `EDIT_ENGINE=off`; a failed edited render falls back to the plain one. Logs: `EditEngine`.
 - Rendering and layouts: `vakiogiri_layout.py` (presets `gaming_split`, `face_top_game_bottom`). Storage: `storage.py` (Supabase).
 
 ## Rules

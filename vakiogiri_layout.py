@@ -233,6 +233,18 @@ class VakiogiriLayoutEngine:
         if not cap.isOpened():
             return None
 
+        # Tier 0: the overlay's fixed border, found locally (no AI quota, exact edges)
+        try:
+            from edit_engine.facecam import detect_webcam
+            aspect = 1080.0 / (720.0 if layout_mode == "face_top_game_bottom" else 960.0)
+            local_box = detect_webcam(video_path, start_time, duration, aspect, self.face_cascade)
+            if local_box:
+                print(f"  -> [Layout] Webcam overlay found locally: {local_box}")
+                cap.release()
+                return local_box
+        except Exception as local_err:
+            print(f"  -> [Layout] Local webcam search notice: {local_err}")
+
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
@@ -256,6 +268,9 @@ class VakiogiriLayoutEngine:
                 return vision_box
 
         # Tier 2: Fallback Haar Cascade with Corner-Locking Heuristic
+        if self.face_cascade.empty():      # OpenCV 5 ships without the face model
+            cap.release()
+            return None
         step = max(0.5, duration / (sample_count + 1))
         sample_times = [start_time + (i + 1) * step for i in range(sample_count)]
 
@@ -553,7 +568,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         target_h: int = 1920,
         facecam_box: Optional[Dict[str, int]] = None,
         ass_subtitle_path: Optional[str] = None,
-        layout_mode: str = "gaming_split"
+        layout_mode: str = "gaming_split",
+        zooms: Optional[List[Dict[str, Any]]] = None,
+        source_size: Optional[Tuple[int, int]] = None
     ) -> str:
         """
         Constructs the complete FFmpeg filtergraph:
@@ -571,7 +588,34 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
         - Fallback (no facecam):
           Direct 9:16 vertical crop with sharp Lanczos & animated subtitles
+
+        zooms: punch-ins from edit_engine.plan, applied under the divider and captions.
+        source_size: (w, h) of the input; lets the gameplay crop slide off the webcam overlay.
         """
+        from edit_engine.render import zoom_filter
+
+        def zoomed(target: str, w: int, h: int) -> str:
+            chain = zoom_filter([z for z in zooms or [] if target == "all" or z["target"] == target], w, h)
+            return f",{chain}" if chain else ""
+
+        def game_crop(w: int, h: int) -> str:
+            """Gameplay crop, moved sideways just enough to leave the webcam overlay out."""
+            if not (facecam_box and "cam_x" in facecam_box and source_size):
+                return f"crop={w}:{h}"
+            sw, sh = source_size
+            scale = max(w / sw, h / sh)
+            free = sw * scale - w
+            mid = x = free / 2.0
+            cam_l, cam_r = facecam_box["cam_x"] * scale, (facecam_box["cam_x"] + facecam_box["cam_w"]) * scale
+            if cam_l < sw * scale * 0.2 and cam_r > mid:
+                x = min(free, cam_r + 6)
+            elif cam_r > sw * scale * 0.8 and cam_l < mid + w:
+                x = max(0.0, cam_l - 6 - w)
+            if abs(x - mid) > w * 0.15:          # would lose the centre of the action
+                x = mid
+            return f"crop={w}:{h}:{int(x)}:(ih-{h})/2"
+
+        fps_in = "fps=30," if zooms else ""
         line_thickness = 5
         sub_filter = ""
         if ass_subtitle_path and os.path.exists(ass_subtitle_path):
@@ -590,13 +634,13 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 ch = facecam_box["h"]
 
                 filtergraph = (
-                    f"[0:v]split=2[gameplay_in][cam_in];"
+                    f"[0:v]{fps_in}split=2[gameplay_in][cam_in];"
                     f"[cam_in]crop={cw}:{ch}:{cx}:{cy},"
                     f"scale={target_w}:{face_h}:force_original_aspect_ratio=increase:flags=bicubic,"
                     f"crop={target_w}:{face_h},"
-                    f"unsharp=3:3:0.3,setsar=1[top_half];"
+                    f"unsharp=3:3:0.3{zoomed('face', target_w, face_h)},setsar=1[top_half];"
                     f"[gameplay_in]scale={target_w}:{game_h}:force_original_aspect_ratio=increase:flags=bicubic,"
-                    f"crop={target_w}:{game_h},setsar=1[bot_half];"
+                    f"{game_crop(target_w, game_h)}{zoomed('game', target_w, game_h)},setsar=1[bot_half];"
                     f"[top_half][bot_half]vstack=inputs=2,setsar=1[stacked];"
                     f"[stacked]drawbox=x=0:y={line_y}:w={target_w}:h={line_thickness}:color=white@0.95:t=fill"
                     f"{sub_filter}"
@@ -604,8 +648,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 return filtergraph
             else:
                 filtergraph = (
-                    f"[0:v]scale={target_w}:{target_h}:force_original_aspect_ratio=increase:flags=bicubic,"
-                    f"crop={target_w}:{target_h},setsar=1"
+                    f"[0:v]{fps_in}scale={target_w}:{target_h}:force_original_aspect_ratio=increase:flags=bicubic,"
+                    f"crop={target_w}:{target_h}{zoomed('all', target_w, target_h)},setsar=1"
                     f"{sub_filter}"
                 )
                 return filtergraph
@@ -621,13 +665,13 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 ch = facecam_box["h"]
 
                 filtergraph = (
-                    f"[0:v]split=2[gameplay_in][cam_in];"
+                    f"[0:v]{fps_in}split=2[gameplay_in][cam_in];"
                     f"[gameplay_in]scale={target_w}:{half_h}:force_original_aspect_ratio=increase:flags=bicubic,"
-                    f"crop={target_w}:{half_h},setsar=1[top_half];"
+                    f"{game_crop(target_w, half_h)}{zoomed('game', target_w, half_h)},setsar=1[top_half];"
                     f"[cam_in]crop={cw}:{ch}:{cx}:{cy},"
                     f"scale={target_w}:{half_h}:force_original_aspect_ratio=increase:flags=bicubic,"
                     f"crop={target_w}:{half_h},"
-                    f"unsharp=3:3:0.3,setsar=1[bot_half];"
+                    f"unsharp=3:3:0.3{zoomed('face', target_w, half_h)},setsar=1[bot_half];"
                     f"[top_half][bot_half]vstack=inputs=2,setsar=1[stacked];"
                     f"[stacked]drawbox=x=0:y={line_y}:w={target_w}:h={line_thickness}:color=white@0.95:t=fill"
                     f"{sub_filter}"
@@ -635,8 +679,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 return filtergraph
             else:
                 filtergraph = (
-                    f"[0:v]scale={target_w}:{target_h}:force_original_aspect_ratio=increase:flags=bicubic,"
-                    f"crop={target_w}:{target_h},setsar=1"
+                    f"[0:v]{fps_in}scale={target_w}:{target_h}:force_original_aspect_ratio=increase:flags=bicubic,"
+                    f"crop={target_w}:{target_h}{zoomed('all', target_w, target_h)},setsar=1"
                     f"{sub_filter}"
                 )
                 return filtergraph

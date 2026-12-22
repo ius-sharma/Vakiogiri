@@ -25,7 +25,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install test dependencies
-        run: pip install pytest numpy yt-dlp python-dotenv google-genai groq requests
+        run: pip install pytest numpy yt-dlp python-dotenv google-genai groq requests opencv-python-headless
       - name: Run tests
         run: python -m pytest -q tests
 

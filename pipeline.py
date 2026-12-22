@@ -22,6 +22,7 @@ from story_synthesizer import synthesize_story_blueprints, stitch_synthesized_st
 from stream_detector import detect_stream_audio_peaks, stitch_highlight_compilation
 from gemini_stream_detector import detect_stream_highlights_gemini
 from vakiogiri_layout import vakiogiri_layout_engine
+import edit_engine
 
 # ==============================================================================
 # CONFIGURATION CONSTANTS
@@ -622,6 +623,18 @@ def get_video_duration(video_path: str) -> float:
         raise ValueError("Parsing video duration from ffprobe output failed.")
 
 
+def probe_video_size(video_path: str) -> Optional[tuple]:
+    """(width, height) of the first video stream, or None."""
+    try:
+        out = subprocess.check_output(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+             "-of", "csv=p=0:s=x", video_path], stderr=subprocess.DEVNULL, timeout=30)
+        w, h = out.decode().strip().split("\n")[0].split("x")[:2]
+        return int(w), int(h)
+    except Exception:
+        return None
+
+
 def get_render_dimensions(aspect_ratio: str, quality: str = "1080p") -> tuple[int, int]:
     """Calculate rendering dimensions matching aspect ratio and user quality setting."""
     try:
@@ -734,9 +747,9 @@ def split_and_crop_video(
         clip_path = os.path.join(output_dir, clip_name)
         
         # Calculate progress
+        base_prog = 20 if stream_source else 75
+        max_span = 72 if stream_source else 17
         if progress_callback:
-            base_prog = 20 if stream_source else 75
-            max_span = 72 if stream_source else 17
             clip_progress = int(base_prog + ((i) / max(1, num_clips)) * max_span)
             progress_callback(
                 "clipping",
@@ -792,6 +805,13 @@ def split_and_crop_video(
             current_vf = vf_filter
             use_filter_complex = False
             current_filtergraph = None
+            plain_filtergraph = None      # same Short without edits, used if the edited render fails
+            edit_plan = None
+            loudness_af = None
+            if edit_engine.enabled():
+                from edit_engine.render import loudnorm_filter
+                loudness_af = loudnorm_filter(current_input_video, current_seek, clip_dur)
+            audio_af = (loudness_af + "," if loudness_af else "") + "asetpts=PTS-STARTPTS"
 
             if aspect_ratio == "9:16":
                 # 1. Detect facecam/reaction window in video
@@ -804,6 +824,7 @@ def split_and_crop_video(
 
                 # 2. Build center-anchored subtitle file if caption_style != 'none'
                 ass_sub_path = None
+                direct_segs = []
                 if caption_style != "none":
                     ass_file = os.path.join(output_dir, f"subs_{i + 1}.ass")
                     
@@ -818,7 +839,6 @@ def split_and_crop_video(
                         slice_wav
                     ], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                     
-                    direct_segs = []
                     if os.path.exists(slice_wav):
                         try:
                             direct_segs = transcribe_video_audio(slice_wav, subtitle_language=subtitle_language)
@@ -861,13 +881,31 @@ def split_and_crop_video(
                             )
 
                 # 3. Construct dual-stack split layout or fallback vertical crop
-                current_filtergraph = vakiogiri_layout_engine.build_ffmpeg_filter(
+                layout_args = dict(
                     target_w=target_w,
                     target_h=target_h,
                     facecam_box=facecam_box,
                     ass_subtitle_path=ass_sub_path,
-                    layout_mode=layout_mode
+                    layout_mode=layout_mode,
+                    source_size=probe_video_size(current_input_video)
                 )
+                current_filtergraph = vakiogiri_layout_engine.build_ffmpeg_filter(**layout_args)
+
+                # 4. Edit Engine: script-aware punch-in zooms on top of the same layout
+                if edit_engine.enabled():
+                    try:
+                        from edit_engine.plan import make_plan
+                        edit_plan = make_plan(
+                            current_input_video, current_seek, clip_dur, direct_segs, facecam_box,
+                            title=str(target.get("title", ""))
+                        )
+                        if edit_plan["zooms"]:
+                            plain_filtergraph = current_filtergraph
+                            current_filtergraph = vakiogiri_layout_engine.build_ffmpeg_filter(
+                                **layout_args, zooms=edit_plan["zooms"])
+                    except Exception as edit_err:
+                        print(f"[EditEngine] plain edit for clip {i + 1}: {edit_err}", flush=True)
+                        edit_plan = None
                 use_filter_complex = True
 
             if use_filter_complex and current_filtergraph:
@@ -882,7 +920,7 @@ def split_and_crop_video(
                     "-filter_complex", fg_with_pts,
                     "-map", "[outv]",
                     "-map", "0:a?",
-                    "-af", "asetpts=PTS-STARTPTS",
+                    "-af", audio_af,
                     "-c:v", "libx264",
                     "-preset", "veryfast",
                     "-crf", "20",
@@ -906,7 +944,7 @@ def split_and_crop_video(
                     "-i", current_input_video,
                     "-avoid_negative_ts", "make_zero",
                     "-vf", vf_with_pts,
-                    "-af", "asetpts=PTS-STARTPTS",
+                    "-af", audio_af,
                     "-c:v", "libx264",
                     "-preset", "veryfast",
                     "-crf", "20",
@@ -964,6 +1002,15 @@ def split_and_crop_video(
                 if ret_code != 0:
                     raise RuntimeError(f"FFmpeg encoding exited with code {ret_code}")
             except Exception as render_ex:
+                if plain_filtergraph or loudness_af:
+                    # Never lose a Short to an effect: render the plain version instead
+                    print(f"[EditEngine] edited render failed ({render_ex}), rendering clip {i + 1} without edits", flush=True)
+                    ffmpeg_cmd[ffmpeg_cmd.index("-af") + 1] = "asetpts=PTS-STARTPTS"
+                    if plain_filtergraph:
+                        ffmpeg_cmd[ffmpeg_cmd.index("-filter_complex") + 1] = plain_filtergraph + ",setpts=PTS-STARTPTS[outv]"
+                        edit_plan = None
+                    if os.path.exists(clip_path):
+                        os.remove(clip_path)
                 # Direct fallback if pipe streaming had an issue
                 if not os.path.exists(clip_path) or os.path.getsize(clip_path) < 10000:
                     subprocess.run(ffmpeg_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=True)
@@ -997,6 +1044,7 @@ def split_and_crop_video(
                 "duration": round(clip_dur, 2),
                 "aspect_ratio": aspect_ratio,
                 "layout_mode": layout_mode,
+                "edit_plan": edit_plan,
                 "quality": quality,
                 "resolution": f"{target_w}x{target_h}"
             })
